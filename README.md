@@ -46,6 +46,7 @@ I'm still looking into it.
 - `agents/`: four helper definitions for Claude Code
 - `hooks/`: the script that keeps my messages, with example settings
 - `scripts/`: `check` runs every check in one call, `token-usage` shows where the tokens go
+- [`knowledge-base/`](knowledge-base): how to build the folder of notes the agents read, with templates and a search script
 
 It's written for Claude Code and Codex on Linux. Treat it as a working example to adapt, not a package to install.
 
