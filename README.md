@@ -6,6 +6,9 @@ traditional programmer: I decide what to build, the agents write the code, and I
 The agents wrote these files too, from rules I set and problems I ran into. This is a cleaned-up copy, without the
 app's private details.
 
+The agents also work from a folder of notes. [How to build a knowledge base](knowledge-base) is a step-by-step guide,
+with templates and a search script.
+
 ## The idea
 
 | Role | What it does | Limits |
