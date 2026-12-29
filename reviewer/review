@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# review "task"          -> interactive review session
+# review --exec "task"   -> same contract, non-interactive; prints only the final verdict
+set -euo pipefail
+
+readonly REVIEW_CONTRACT="${CODEX_HOME:-$HOME/.codex}/REVIEWER.md"
+prompt="$(<"$REVIEW_CONTRACT")"
+
+exec_mode=0
+if [[ "${1:-}" == "--exec" ]]; then
+  exec_mode=1
+  shift
+fi
+
+if (( $# > 0 )); then
+  if (( exec_mode )); then
+    prompt+=$'\n\n## Current task (relayed by the orchestrator)\n'
+  else
+    prompt+=$'\n\n## Current task from the owner\n'
+  fi
+  prompt+="$*"
+fi
+
+if (( exec_mode )); then
+  out="$(mktemp -t review.XXXXXX)"
+  log="$out.log"
+  if codex exec --profile reviewer -o "$out" "$prompt" </dev/null >"$log" 2>&1; then
+    cat "$out"
+    rm -f "$out" "$log"
+  else
+    rc=$?
+    echo "review --exec failed (rc=$rc). Log: $log" >&2
+    tail -20 "$log" >&2
+    exit "$rc"
+  fi
+  exit 0
+fi
+
+exec codex --profile reviewer "$prompt"

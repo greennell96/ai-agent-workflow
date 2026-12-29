@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""build-cost <thread-id>: token cost of the LAST run (task) of a Codex session.
+
+Prints one line: requests, input tokens (cached share), output, polls, peak context, minutes.
+A fresh `build` run has one task; `build --resume` adds one, so the last task is always this run.
+Why: the builder's cost went unmeasured for two weeks and tripled before anyone noticed.
+"""
+import glob, json, os, sys
+from datetime import datetime
+
+if len(sys.argv) != 2 or sys.argv[1] in ("-h", "--help"):
+    print(__doc__.strip()); sys.exit(2)
+tid = sys.argv[1]
+files = glob.glob(os.path.expanduser(f"~/.codex/sessions/*/*/*/rollout-*-{tid}.jsonl"))
+if not files:
+    print(f"BUILD_COST=unknown (no session file for {tid})"); sys.exit(0)
+
+rows = [json.loads(line) for line in open(files[0], encoding="utf-8")]
+starts = [i for i, o in enumerate(rows)
+          if o.get("type") == "event_msg" and (o.get("payload") or {}).get("type") == "task_started"]
+rows = rows[starts[-1]:] if starts else rows
+
+requests = inp = cached = out = polls = peak = 0
+first = last = None
+for o in rows:
+    p = o.get("payload") or {}
+    ts = o.get("timestamp")
+    if ts:
+        first = first or ts
+        last = ts
+    if o.get("type") == "event_msg" and p.get("type") == "token_count":
+        u = (p.get("info") or {}).get("last_token_usage")
+        if u:
+            requests += 1
+            inp += u.get("input_tokens", 0)
+            cached += u.get("cached_input_tokens", 0)
+            out += u.get("output_tokens", 0)
+            peak = max(peak, u.get("input_tokens", 0))
+    elif o.get("type") == "response_item" and p.get("type") in ("custom_tool_call", "function_call"):
+        if p.get("name") == "wait" or "write_stdin" in json.dumps(p):
+            polls += 1
+
+def minutes(a, b):
+    try:
+        f = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return round((f(b) - f(a)).total_seconds() / 60)
+    except Exception:
+        return "?"
+
+share = f"{100 * cached / inp:.0f}%" if inp else "0%"
+print(f"BUILD_COST=requests {requests} · input {inp / 1e6:.1f}M (cached {share}) · output {out / 1e3:.0f}k"
+      f" · polls {polls} · peak context {peak / 1e3:.0f}k · {minutes(first, last)} min")

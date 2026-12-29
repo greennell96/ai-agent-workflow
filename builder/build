@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# build "prompt"                       -> fresh build session
+# build --resume <session-id> "prompt" -> finish a run that died (usage limit, crash)
+# Prints BUILD_SESSION=<id>, the cost line, then only the builder's final message. Run it from the repo directory.
+# Fresh sessions get BUILDER.md prepended. Every run ends with its token cost, so a jump shows at once.
+# Needs the Codex CLI, systemd (for the memory cap) and build-cost on the PATH.
+set -euo pipefail
+
+contract="${BUILDER_CONTRACT:-$HOME/.codex/BUILDER.md}"
+fresh=0
+args=(exec)
+if [[ "${1:-}" == "--resume" ]]; then
+  [[ -n "${2:-}" ]] || { echo "usage: build --resume <session-id> \"prompt\"" >&2; exit 2; }
+  args+=(resume "$2")
+  shift 2
+else
+  args+=(-m "${BUILDER_MODEL:-gpt-6.2-sol}")
+  fresh=1
+fi
+(( $# > 0 )) || { echo "usage: build [--resume <session-id>] \"prompt\"" >&2; exit 2; }
+prompt="$*"
+if (( fresh )) && [[ -r "$contract" ]]; then
+  prompt="$(cat "$contract")"$'\n\n---\n\n'"$prompt"
+fi
+
+# One build at a time, machine-wide, and a 5G memory cap on everything it starts: parallel builds
+# once used up all the memory and froze the laptop. Exit code 137 means the cap killed something.
+lock="${XDG_RUNTIME_DIR:-/tmp}/agent-build.lock"
+exec 9>"$lock"
+flock -n 9 || { echo "build: another build is running; run one at a time" >&2; exit 75; }
+cap=(systemd-run --user --scope --quiet --expand-environment=no --unit="agent-build-$$"
+     -p MemoryMax="${BUILD_MEMORY_MAX:-5G}" -p MemorySwapMax="${BUILD_SWAP_MAX:-1G}" -p OOMPolicy=continue)
+
+out="$(mktemp -t build.XXXXXX)"
+events="$out.jsonl"
+err="$out.err"
+
+peak="$out.peak"
+# Inside the scope: run codex, then record the scope's memory.peak for this run.
+run_in_scope='codex "$@"; rc=$?; cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.peak" >"$BUILD_PEAK_FILE" 2>/dev/null; exit $rc'
+peak_mib() { [[ -s "$peak" ]] && echo "$(( $(cat "$peak") / 1048576 )) MiB" || echo unknown; }
+
+thread_id() { grep -m1 -o '"thread_id":"[^"]*"' "$events" | cut -d'"' -f4 || true; }
+
+if BUILD_PEAK_FILE="$peak" "${cap[@]}" bash -c "$run_in_scope" build-run "${args[@]}" -c agents.enabled=false --json -o "$out" "$prompt" </dev/null >"$events" 2>"$err" 9>&-; then
+  id="$(thread_id)"
+  echo "BUILD_SESSION=${id:-unknown}"
+  echo "BUILD_MEMORY_PEAK=$(peak_mib) (cap ${BUILD_MEMORY_MAX:-5G})"
+  [[ -n "$id" ]] && build-cost "$id" 2>/dev/null || true
+  cat "$out"
+  rm -f "$out" "$events" "$err" "$peak"
+else
+  rc=$?
+  id="$(thread_id)"
+  echo "build failed (rc=$rc). Events: $events  Stderr: $err" >&2
+  echo "BUILD_MEMORY_PEAK=$(peak_mib) (cap ${BUILD_MEMORY_MAX:-5G})" >&2
+  [[ -n "$id" ]] && { echo "BUILD_SESSION=$id" >&2; build-cost "$id" >&2 2>/dev/null || true; }
+  if (( rc == 137 || rc == 143 )); then echo "build: killed, most likely by the memory cap (journalctl --user -u agent-build-$$)" >&2; fi
+  tail -20 "$err" >&2
+  exit "$rc"
+fi

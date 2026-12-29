@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "PreCompact": [
+      { "hooks": [{ "type": "command", "command": "~/.claude/hooks/keep-messages.py pre", "timeout": 10 }] }
+    ],
+    "SessionStart": [
+      { "matcher": "compact", "hooks": [{ "type": "command", "command": "~/.claude/hooks/keep-messages.py post", "timeout": 20 }] }
+    ]
+  }
+}

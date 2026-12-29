@@ -1,0 +1,9 @@
+# Codex profile for the reviewer: save it as ~/.codex/reviewer.config.toml
+model = "gpt-6-astra"
+model_reasoning_effort = "high"
+approval_policy = "never"
+default_permissions = ":read-only"
+allow_login_shell = false
+
+[agents]
+enabled = false

@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""token-usage [--days 7]: where Claude Code's tokens go, by model and by role (main session or helper).
+
+Reads the local session logs in ~/.claude/projects and sends nothing anywhere.
+"share" is an estimate: it weights each kind of token with WEIGHTS, which you should set to your models'
+current price ratios. It is not your plan's own meter.
+"""
+import argparse, collections, datetime, glob, json, os
+
+# input, cache read, cache write, output
+WEIGHTS = {"opus": (5, .5, 10, 25), "sonnet": (3, .3, 6, 15), "haiku": (1, .1, 2, 5), "fable": (10, 1, 20, 50)}
+FIELDS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+
+
+def weights(model):
+    return next((w for name, w in WEIGHTS.items() if name in model), None)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--days", type=int, default=7)
+    days = parser.parse_args().days
+    since = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S")
+    rows = collections.defaultdict(lambda: [0, 0, 0, 0, 0, 0.0])  # four token kinds, requests, weighted cost
+    for path in glob.glob(os.path.expanduser("~/.claude/projects/**/*.jsonl"), recursive=True):
+        role = "helper" if "subagents" in path or "/agent-" in path else "main"
+        seen = set()
+        with open(path, errors="ignore") as lines:
+            for line in lines:
+                if '"usage"' not in line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                message = entry.get("message") or {}
+                usage, model = message.get("usage"), message.get("model") or "?"
+                if entry.get("type") != "assistant" or not usage or entry.get("timestamp", "") < since:
+                    continue
+                if message.get("id") in seen or not weights(model):
+                    continue
+                seen.add(message.get("id"))
+                tokens = [usage.get(f) or 0 for f in FIELDS]
+                row = rows[(model, role)]
+                for i, n in enumerate(tokens):
+                    row[i] += n
+                row[4] += 1
+                row[5] += sum(n * w for n, w in zip(tokens, weights(model)))
+    total = sum(r[5] for r in rows.values())
+    if not total:
+        print(f"No Claude Code usage found in the last {days} days.")
+        return
+    print(f"{'model':<28}{'role':<8}{'requests':>9}{'context':>9}{'cached':>8}{'output':>9}{'share':>7}")
+    for (model, role), r in sorted(rows.items(), key=lambda x: -x[1][5]):
+        sent = sum(r[:3])
+        print(f"{model:<28}{role:<8}{r[4]:>9}{sent / r[4] / 1e3:>8.0f}k{100 * r[1] / max(sent, 1):>7.0f}%"
+              f"{r[3] / 1e3:>8.0f}k{100 * r[5] / total:>6.0f}%")
+    print("context = average tokens sent per request")
+
+
+if __name__ == "__main__":
+    main()
